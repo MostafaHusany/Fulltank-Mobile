@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -6,31 +6,200 @@ import {
   StyleSheet,
   ScrollView,
   Alert,
+  RefreshControl,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
+import { getDriverDashboard } from '../../api/driverApi';
+import { checkActiveRequest } from '../../api/fuel';
 
-const transactionHistory = [
-  { id: 1, date: '٢٠٢٦/٠٢/٢٥', amount: '١٥ لتر', station: 'محطة الرياض' },
-  { id: 2, date: '٢٠٢٦/٠٢/٢٠', amount: '٢٠ لتر', station: 'محطة جدة' },
-  { id: 3, date: '٢٠٢٦/٠٢/١٥', amount: '١٠ لتر', station: 'محطة الدمام' },
-];
+const getFuelTypeIcon = (fuelType) => {
+  if (!fuelType) return '⛽';
+  const type = fuelType.toLowerCase();
+  if (type.includes('ديزل') || type.includes('diesel')) return '🛢️';
+  return '⛽';
+};
 
-export default function DriverDashboard() {
-  const { logout, getDriverInfo, user } = useAuth();
-  const driverInfo = getDriverInfo();
+const getResetCycleLabel = (resetCycle) => {
+  switch (resetCycle) {
+    case 'daily':
+      return { label: 'الحد اليومي', subtext: 'متبقي من الحصة اليومية' };
+    case 'weekly':
+      return { label: 'الحد الأسبوعي', subtext: 'متبقي من الحصة الأسبوعية' };
+    case 'monthly':
+      return { label: 'الحد الشهري', subtext: 'متبقي من الحصة الشهرية' };
+    case 'one_time':
+      return { label: 'الحد الإجمالي', subtext: 'متبقي من الحصة المخصصة' };
+    default:
+      return { label: 'الحد الشهري', subtext: 'متبقي من الحصة الشهرية' };
+  }
+};
+
+function SkeletonLoader() {
+  return (
+    <View style={styles.skeletonContainer}>
+      <View style={[styles.skeleton, styles.skeletonVehicleCard]} />
+      <View style={[styles.skeleton, styles.skeletonBalanceCard]} />
+      <View style={[styles.skeleton, styles.skeletonActionButton]} />
+      <View style={[styles.skeleton, styles.skeletonSection]} />
+    </View>
+  );
+}
+
+export default function DriverDashboard({ navigation }) {
+  const { logout, user } = useAuth();
+  const [dashboardData, setDashboardData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isCheckingActiveRequest, setIsCheckingActiveRequest] = useState(true);
+
+  const fetchDashboardData = useCallback(async (showLoading = true) => {
+    if (showLoading && !dashboardData) {
+      setIsLoading(true);
+    }
+    
+    const result = await getDriverDashboard();
+    
+    if (result.success) {
+      setDashboardData(result.data);
+    } else if (!result.unauthorized) {
+      Alert.alert('خطأ', result.message);
+    }
+    
+    setIsLoading(false);
+    setIsRefreshing(false);
+  }, [dashboardData]);
+
+  const checkForActiveRequest = useCallback(async () => {
+    setIsCheckingActiveRequest(true);
+    const result = await checkActiveRequest();
+    
+    if (result.success && result.hasActiveRequest && result.request) {
+      const request = result.request;
+      
+      if (request.expires_in_seconds <= 0) {
+        Alert.alert('انتهت صلاحية الطلب', 'انتهت صلاحية طلب التموين السابق');
+        setIsCheckingActiveRequest(false);
+        return;
+      }
+      
+      const requestData = {
+        request_id: request.id,
+        otp_code: request.otp_code,
+        requested_liters: request.requested_liters,
+        estimated_cost: request.estimated_cost,
+        fuel_type: request.fuel_type,
+        expires_at: request.expires_at,
+        expires_in_seconds: request.expires_in_seconds,
+      };
+      
+      navigation.navigate('RequestConfirmation', {
+        requestData: requestData,
+        vehicleData: dashboardData?.vehicle || null,
+        fromActiveCheck: true,
+      });
+    }
+    
+    setIsCheckingActiveRequest(false);
+  }, [navigation, dashboardData]);
+
+  useEffect(() => {
+    const initializeDashboard = async () => {
+      await fetchDashboardData();
+      await checkForActiveRequest();
+    };
+    initializeDashboard();
+  }, []);
+
+  const onRefresh = useCallback(() => {
+    setIsRefreshing(true);
+    fetchDashboardData(false);
+  }, [fetchDashboardData]);
 
   const formatNumber = (num) => {
     if (num === undefined || num === null) return '٠';
-    return num.toString().replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
+    const formatted = parseFloat(num).toFixed(2);
+    return formatted.replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
   };
 
-  const remainingQuota = driverInfo?.remainingQuota ?? 0;
-  const monthlyQuota = driverInfo?.monthlyQuota ?? 100;
-  const progressPercentage = monthlyQuota > 0 ? (remainingQuota / monthlyQuota) * 100 : 0;
+  const formatNumberInt = (num) => {
+    if (num === undefined || num === null) return '٠';
+    return Math.floor(num).toString().replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
+  };
 
-  const handleNewRequest = () => {
-    Alert.alert('طلب تموين جديد', 'سيتم تفعيل هذه الميزة قريباً');
+  const getQuotaColor = (remaining, limit) => {
+    if (!limit || limit === 0) return '#10B981';
+    const percentage = (remaining / limit) * 100;
+    if (percentage > 50) return '#10B981';
+    if (percentage > 25) return '#F59E0B';
+    return '#EF4444';
+  };
+
+  const getProgressColor = (remaining, limit) => {
+    if (!limit || limit === 0) return '#10B981';
+    const percentage = (remaining / limit) * 100;
+    if (percentage > 50) return '#10B981';
+    if (percentage > 25) return '#F59E0B';
+    return '#EF4444';
+  };
+
+  const vehicle = dashboardData?.vehicle;
+  const quota = dashboardData?.quota;
+  const remaining = quota?.remaining_amount ?? 0;
+  const consumed = quota?.consumed_amount ?? 0;
+  const limit = quota?.amount_limit ?? 0;
+  const resetCycle = quota?.reset_cycle || 'monthly';
+  const progressPercentage = limit > 0 ? (remaining / limit) * 100 : 0;
+  const consumedPercentage = limit > 0 ? (consumed / limit) * 100 : 0;
+  const quotaColor = getQuotaColor(remaining, limit);
+  const progressColor = getProgressColor(remaining, limit);
+  const cycleLabels = getResetCycleLabel(resetCycle);
+
+  const fuelType = vehicle?.fuel_type || 'بنزين';
+  const fuelIcon = getFuelTypeIcon(fuelType);
+
+  const handleNewRequest = async () => {
+    setIsCheckingActiveRequest(true);
+    const result = await checkActiveRequest();
+    
+    if (result.success && result.hasActiveRequest && result.request) {
+      const request = result.request;
+      
+      if (request.expires_in_seconds > 0) {
+        Alert.alert(
+          'يوجد طلب نشط',
+          'لديك طلب تموين نشط بالفعل. هل تريد عرضه؟',
+          [
+            { text: 'إلغاء', style: 'cancel' },
+            { 
+              text: 'عرض الطلب', 
+              onPress: () => {
+                const requestData = {
+                  request_id: request.id,
+                  otp_code: request.otp_code,
+                  requested_liters: request.requested_liters,
+                  estimated_cost: request.estimated_cost,
+                  fuel_type: request.fuel_type,
+                  expires_at: request.expires_at,
+                  expires_in_seconds: request.expires_in_seconds,
+                };
+                navigation.navigate('RequestConfirmation', {
+                  requestData: requestData,
+                  vehicleData: dashboardData?.vehicle || null,
+                  fromActiveCheck: true,
+                });
+              }
+            },
+          ]
+        );
+        setIsCheckingActiveRequest(false);
+        return;
+      }
+    }
+    
+    setIsCheckingActiveRequest(false);
+    navigation.navigate('CreateRequest');
   };
 
   const handleLogout = () => {
@@ -44,102 +213,159 @@ export default function DriverDashboard() {
     );
   };
 
+  const handleHistory = () => {
+    navigation.navigate('HistoryScreen');
+  };
+
+  const handleStations = () => {
+    navigation.navigate('StationsScreen');
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={handleLogout} style={styles.logoutButton}>
-          <Text style={styles.logoutText}>خروج</Text>
-        </TouchableOpacity>
+        <View style={styles.headerButtons}>
+          <TouchableOpacity onPress={handleLogout} style={styles.logoutButton}>
+            <Text style={styles.logoutText}>خروج</Text>
+          </TouchableOpacity>
+          <TouchableOpacity 
+            onPress={onRefresh} 
+            style={styles.refreshButton}
+            disabled={isRefreshing}
+          >
+            {isRefreshing ? (
+              <ActivityIndicator size="small" color="#FFFFFF" />
+            ) : (
+              <Text style={styles.refreshIcon}>🔄</Text>
+            )}
+          </TouchableOpacity>
+        </View>
         <Text style={styles.headerTitle}>
-          مرحباً، {driverInfo?.name || 'أيها السائق'}
+          مرحباً، {user?.name || 'أيها السائق'}
         </Text>
       </View>
 
-      <ScrollView 
-        style={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
-        {driverInfo?.vehicle && (
-          <View style={styles.vehicleCard}>
-            <Text style={styles.vehicleLabel}>المركبة</Text>
-            <Text style={styles.vehicleName}>
-              {driverInfo.vehicle.make} {driverInfo.vehicle.model}
-            </Text>
-            <Text style={styles.vehiclePlate}>
-              {driverInfo.vehicle.plate_number}
-            </Text>
-          </View>
-        )}
-
-        <View style={styles.balanceCard}>
-          <View style={styles.balanceHeader}>
-            <Text style={styles.balanceLabel}>الرصيد المتبقي</Text>
-          </View>
-          <View style={styles.balanceAmountContainer}>
-            <Text style={styles.balanceAmount}>{formatNumber(remainingQuota)}</Text>
-            <Text style={styles.balanceUnit}>لتر</Text>
-          </View>
-          <View style={styles.progressBar}>
-            <View style={[styles.progressFill, { width: `${progressPercentage}%` }]} />
-          </View>
-          <Text style={styles.progressText}>
-            {formatNumber(remainingQuota)} من {formatNumber(monthlyQuota)} لتر متاح
-          </Text>
-        </View>
-
-        <TouchableOpacity style={styles.actionButton} onPress={handleNewRequest}>
-          <View style={styles.actionIconContainer}>
-            <Text style={styles.actionIcon}>⛽</Text>
-          </View>
-          <Text style={styles.actionButtonText}>طلب تموين جديد</Text>
-        </TouchableOpacity>
-
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <TouchableOpacity>
-              <Text style={styles.viewAllText}>عرض الكل</Text>
-            </TouchableOpacity>
-            <Text style={styles.sectionTitle}>آخر العمليات</Text>
-          </View>
-
-          {transactionHistory.map((transaction) => (
-            <View key={transaction.id} style={styles.transactionCard}>
-              <View style={styles.transactionIcon}>
-                <Text style={styles.transactionIconText}>🚗</Text>
+      {isLoading || isCheckingActiveRequest ? (
+        <SkeletonLoader />
+      ) : (
+        <ScrollView 
+          style={styles.content}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={onRefresh}
+              colors={['#1E3A8A']}
+              tintColor="#1E3A8A"
+            />
+          }
+        >
+          {vehicle && (
+            <View style={styles.vehicleCard}>
+              <View style={styles.vehicleHeader}>
+                <View style={styles.fuelTypeBadge}>
+                  <Text style={styles.fuelTypeIcon}>{fuelIcon}</Text>
+                  <Text style={styles.fuelTypeText}>{fuelType}</Text>
+                </View>
+                <Text style={styles.vehicleLabel}>المركبة</Text>
               </View>
-              <View style={styles.transactionDetails}>
-                <Text style={styles.transactionStation}>{transaction.station}</Text>
-                <Text style={styles.transactionDate}>{transaction.date}</Text>
+              <Text style={styles.vehicleName}>
+                {vehicle.model}
+              </Text>
+              <Text style={styles.vehiclePlate}>
+                {vehicle.plate_number}
+              </Text>
+            </View>
+          )}
+
+          <View style={styles.balanceCard}>
+            <View style={styles.balanceHeader}>
+              <Text style={styles.balanceLabel}>الرصيد المتبقي</Text>
+            </View>
+            <View style={styles.balanceAmountContainer}>
+              <Text style={[styles.balanceAmount, { color: quotaColor }]}>
+                {formatNumber(remaining)}
+              </Text>
+              <Text style={[styles.balanceUnit, { color: quotaColor }]}>ج.م</Text>
+            </View>
+            <Text style={styles.balanceSubtext}>{cycleLabels.subtext}</Text>
+            
+            <View style={styles.progressBarContainer}>
+              <View style={styles.progressBar}>
+                <View 
+                  style={[
+                    styles.progressFill, 
+                    { width: `${progressPercentage}%`, backgroundColor: progressColor }
+                  ]} 
+                />
               </View>
-              <View style={styles.transactionAmount}>
-                <Text style={styles.transactionAmountText}>{transaction.amount}</Text>
+              <View style={styles.progressLabels}>
+                <Text style={styles.progressLabelLeft}>٠</Text>
+                <Text style={styles.progressLabelRight}>{formatNumberInt(limit)} ج.م</Text>
               </View>
             </View>
-          ))}
-        </View>
 
-        <View style={styles.quickActions}>
-          <Text style={styles.quickActionsTitle}>إجراءات سريعة</Text>
-          <View style={styles.quickActionsGrid}>
-            <TouchableOpacity style={styles.quickActionItem}>
-              <Text style={styles.quickActionIcon}>📊</Text>
-              <Text style={styles.quickActionText}>الإحصائيات</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.quickActionItem}>
-              <Text style={styles.quickActionIcon}>📍</Text>
-              <Text style={styles.quickActionText}>المحطات القريبة</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.quickActionItem}>
-              <Text style={styles.quickActionIcon}>⚙️</Text>
-              <Text style={styles.quickActionText}>الإعدادات</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.quickActionItem}>
-              <Text style={styles.quickActionIcon}>📞</Text>
-              <Text style={styles.quickActionText}>الدعم</Text>
-            </TouchableOpacity>
+            <View style={styles.quotaDetails}>
+              <View style={styles.quotaDetailItem}>
+                <View style={styles.quotaIconContainer}>
+                  <Text style={styles.quotaIcon}>💰</Text>
+                </View>
+                <Text style={styles.quotaDetailLabel}>{cycleLabels.label}</Text>
+                <Text style={styles.quotaDetailValue}>{formatNumber(limit)} ج.م</Text>
+              </View>
+              <View style={styles.quotaDetailDivider} />
+              <View style={styles.quotaDetailItem}>
+                <View style={styles.quotaIconContainer}>
+                  <Text style={styles.quotaIcon}>📉</Text>
+                </View>
+                <Text style={styles.quotaDetailLabel}>المستهلك</Text>
+                <Text style={[styles.quotaDetailValue, styles.consumedText]}>
+                  {formatNumber(consumed)} ج.م
+                </Text>
+              </View>
+              <View style={styles.quotaDetailDivider} />
+              <View style={styles.quotaDetailItem}>
+                <View style={styles.quotaIconContainer}>
+                  <Text style={styles.quotaIcon}>✅</Text>
+                </View>
+                <Text style={styles.quotaDetailLabel}>المتبقي</Text>
+                <Text style={[styles.quotaDetailValue, { color: quotaColor }]}>
+                  {formatNumber(remaining)} ج.م
+                </Text>
+              </View>
+            </View>
           </View>
-        </View>
-      </ScrollView>
+
+          <TouchableOpacity style={styles.actionButton} onPress={handleNewRequest}>
+            <View style={styles.actionIconContainer}>
+              <Text style={styles.actionIcon}>⛽</Text>
+            </View>
+            <Text style={styles.actionButtonText}>طلب تموين جديد</Text>
+          </TouchableOpacity>
+
+          <View style={styles.quickActions}>
+            <Text style={styles.quickActionsTitle}>إجراءات سريعة</Text>
+            <View style={styles.quickActionsGrid}>
+              <TouchableOpacity style={styles.quickActionItem} onPress={handleHistory}>
+                <Text style={styles.quickActionIcon}>📋</Text>
+                <Text style={styles.quickActionText}>سجل العمليات</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.quickActionItem} onPress={handleStations}>
+                <Text style={styles.quickActionIcon}>📍</Text>
+                <Text style={styles.quickActionText}>المحطات القريبة</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.quickActionItem}>
+                <Text style={styles.quickActionIcon}>⚙️</Text>
+                <Text style={styles.quickActionText}>الإعدادات</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.quickActionItem}>
+                <Text style={styles.quickActionIcon}>📞</Text>
+                <Text style={styles.quickActionText}>الدعم</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }
@@ -173,16 +399,61 @@ const styles = StyleSheet.create({
     fontFamily: 'Cairo-SemiBold',
     color: '#FFFFFF',
   },
+  headerButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  refreshButton: {
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  refreshIcon: {
+    fontSize: 18,
+  },
   content: {
     flex: 1,
     paddingHorizontal: 20,
+  },
+  skeletonContainer: {
+    flex: 1,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+  },
+  skeleton: {
+    backgroundColor: '#E5E7EB',
+    borderRadius: 16,
+    overflow: 'hidden',
+  },
+  skeletonVehicleCard: {
+    height: 100,
+    marginBottom: 16,
+  },
+  skeletonBalanceCard: {
+    height: 200,
+    marginBottom: 16,
+  },
+  skeletonActionButton: {
+    height: 70,
+    marginBottom: 16,
+  },
+  skeletonSection: {
+    height: 150,
   },
   vehicleCard: {
     backgroundColor: '#1E3A8A',
     borderRadius: 16,
     padding: 16,
     marginTop: 20,
-    alignItems: 'flex-end',
+  },
+  vehicleHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
   vehicleLabel: {
     fontSize: 12,
@@ -193,13 +464,32 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontFamily: 'Cairo-Bold',
     color: '#FFFFFF',
-    marginTop: 4,
+    marginTop: 8,
+    textAlign: 'right',
   },
   vehiclePlate: {
-    fontSize: 14,
+    fontSize: 16,
     fontFamily: 'Cairo-SemiBold',
     color: '#10B981',
-    marginTop: 2,
+    marginTop: 4,
+    textAlign: 'right',
+  },
+  fuelTypeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.15)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 20,
+  },
+  fuelTypeIcon: {
+    fontSize: 16,
+    marginRight: 6,
+  },
+  fuelTypeText: {
+    fontSize: 12,
+    fontFamily: 'Cairo-SemiBold',
+    color: '#FFFFFF',
   },
   balanceCard: {
     backgroundColor: '#FFFFFF',
@@ -227,34 +517,83 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
   balanceAmount: {
-    fontSize: 56,
+    fontSize: 48,
     fontFamily: 'Cairo-Bold',
-    color: '#1E3A8A',
     marginLeft: 8,
   },
   balanceUnit: {
-    fontSize: 24,
+    fontSize: 20,
+    fontFamily: 'Cairo-SemiBold',
+  },
+  balanceSubtext: {
+    fontSize: 13,
     fontFamily: 'Cairo',
-    color: '#1E3A8A',
+    color: '#9CA3AF',
+    textAlign: 'right',
+    marginTop: 4,
+  },
+  progressBarContainer: {
+    marginTop: 20,
   },
   progressBar: {
-    height: 8,
+    height: 12,
     backgroundColor: '#E5E7EB',
-    borderRadius: 4,
-    marginTop: 16,
+    borderRadius: 6,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
-    backgroundColor: '#10B981',
-    borderRadius: 4,
+    borderRadius: 6,
   },
-  progressText: {
+  progressLabels: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 6,
+  },
+  progressLabelLeft: {
+    fontSize: 11,
+    fontFamily: 'Cairo',
+    color: '#9CA3AF',
+  },
+  progressLabelRight: {
+    fontSize: 11,
+    fontFamily: 'Cairo',
+    color: '#9CA3AF',
+  },
+  quotaDetails: {
+    flexDirection: 'row',
+    marginTop: 20,
+    paddingTop: 16,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+  },
+  quotaDetailItem: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  quotaIconContainer: {
+    marginBottom: 6,
+  },
+  quotaIcon: {
+    fontSize: 20,
+  },
+  quotaDetailDivider: {
+    width: 1,
+    backgroundColor: '#E5E7EB',
+  },
+  quotaDetailLabel: {
     fontSize: 12,
     fontFamily: 'Cairo',
     color: '#9CA3AF',
-    textAlign: 'right',
-    marginTop: 8,
+    marginBottom: 4,
+  },
+  quotaDetailValue: {
+    fontSize: 16,
+    fontFamily: 'Cairo-Bold',
+    color: '#1F2937',
+  },
+  consumedText: {
+    color: '#EF4444',
   },
   actionButton: {
     backgroundColor: '#10B981',
@@ -281,76 +620,6 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontFamily: 'Cairo-Bold',
     color: '#FFFFFF',
-  },
-  section: {
-    marginTop: 24,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  sectionTitle: {
-    fontSize: 18,
-    fontFamily: 'Cairo-Bold',
-    color: '#1F2937',
-  },
-  viewAllText: {
-    fontSize: 14,
-    fontFamily: 'Cairo',
-    color: '#1E3A8A',
-  },
-  transactionCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  transactionIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#EFF6FF',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  transactionIconText: {
-    fontSize: 20,
-  },
-  transactionDetails: {
-    flex: 1,
-    marginHorizontal: 12,
-    alignItems: 'flex-end',
-  },
-  transactionStation: {
-    fontSize: 16,
-    fontFamily: 'Cairo-SemiBold',
-    color: '#1F2937',
-  },
-  transactionDate: {
-    fontSize: 12,
-    fontFamily: 'Cairo',
-    color: '#9CA3AF',
-    marginTop: 2,
-  },
-  transactionAmount: {
-    backgroundColor: '#ECFDF5',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  transactionAmountText: {
-    fontSize: 14,
-    fontFamily: 'Cairo-Bold',
-    color: '#10B981',
   },
   quickActions: {
     marginTop: 24,

@@ -1,6 +1,6 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
+import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import apiClient from '../api/client';
+import apiClient, { setLogoutCallback } from '../api/client';
 
 const AuthContext = createContext(null);
 
@@ -17,10 +17,19 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const clearAuthState = useCallback(async () => {
+    await AsyncStorage.removeItem('authToken');
+    await AsyncStorage.removeItem('userData');
+    setToken(null);
+    setUser(null);
+  }, []);
 
   useEffect(() => {
+    setLogoutCallback(clearAuthState);
     checkStoredAuth();
-  }, []);
+  }, [clearAuthState]);
 
   const checkStoredAuth = async () => {
     try {
@@ -92,10 +101,73 @@ export const AuthProvider = ({ children }) => {
     } catch (error) {
       console.error('Logout API error:', error);
     } finally {
-      await AsyncStorage.removeItem('authToken');
-      await AsyncStorage.removeItem('userData');
-      setToken(null);
-      setUser(null);
+      await clearAuthState();
+    }
+  };
+
+  const fetchProfile = async () => {
+    try {
+      const response = await apiClient.get('/profile');
+      const userData = response.data.data;
+
+      await AsyncStorage.setItem('userData', JSON.stringify(userData));
+      setUser(userData);
+
+      return {
+        success: true,
+        data: userData,
+      };
+    } catch (error) {
+      let errorMessage = 'حدث خطأ في جلب البيانات';
+
+      if (error.response) {
+        if (error.response.status === 401) {
+          return { success: false, message: 'انتهت الجلسة' };
+        }
+        errorMessage = error.response.data?.message || errorMessage;
+      } else if (error.request) {
+        errorMessage = 'لا يمكن الاتصال بالخادم';
+      }
+
+      return {
+        success: false,
+        message: errorMessage,
+      };
+    }
+  };
+
+  const refreshProfile = async () => {
+    setIsRefreshing(true);
+    try {
+      const response = await apiClient.get('/profile/refresh');
+      const userData = response.data.data;
+
+      await AsyncStorage.setItem('userData', JSON.stringify(userData));
+      setUser(userData);
+
+      return {
+        success: true,
+        data: userData,
+        message: 'تم تحديث البيانات بنجاح',
+      };
+    } catch (error) {
+      let errorMessage = 'حدث خطأ في تحديث البيانات';
+
+      if (error.response) {
+        if (error.response.status === 401) {
+          return { success: false, message: 'انتهت الجلسة' };
+        }
+        errorMessage = error.response.data?.message || errorMessage;
+      } else if (error.request) {
+        errorMessage = 'لا يمكن الاتصال بالخادم';
+      }
+
+      return {
+        success: false,
+        message: errorMessage,
+      };
+    } finally {
+      setIsRefreshing(false);
     }
   };
 
@@ -126,9 +198,12 @@ export const AuthProvider = ({ children }) => {
     token,
     isLoading,
     isAuthenticating,
+    isRefreshing,
     isAuthenticated: !!token,
     login,
     logout,
+    fetchProfile,
+    refreshProfile,
     getUserCategory,
     getDriverInfo,
     getWorkerInfo,

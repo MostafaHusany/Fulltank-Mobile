@@ -5,6 +5,10 @@ import { useAuth } from '../context/AuthContext';
 
 import LoginScreen from '../screens/auth/LoginScreen';
 import DriverDashboard from '../screens/driver/DriverDashboard';
+import CreateRequest from '../screens/driver/CreateRequest';
+import RequestConfirmation from '../screens/driver/RequestConfirmation';
+import HistoryScreen from '../screens/driver/HistoryScreen';
+import StationsScreen from '../screens/driver/StationsScreen';
 import WorkerDashboard from '../screens/worker/WorkerDashboard';
 
 const Stack = createNativeStackNavigator();
@@ -26,6 +30,49 @@ export default function AppNavigator() {
 
   const userCategory = getUserCategory();
 
+  const renderDriverScreens = () => (
+    <Stack.Group>
+      <Stack.Screen 
+        name="DriverDashboard" 
+        component={DriverDashboard} 
+      />
+      <Stack.Screen 
+        name="CreateRequest" 
+        component={CreateRequest} 
+      />
+      <Stack.Screen 
+        name="RequestConfirmation" 
+        component={RequestConfirmation} 
+      />
+      <Stack.Screen 
+        name="HistoryScreen" 
+        component={HistoryScreen} 
+      />
+      <Stack.Screen 
+        name="StationsScreen" 
+        component={StationsScreen} 
+      />
+    </Stack.Group>
+  );
+
+  const renderWorkerScreens = () => (
+    <Stack.Group>
+      <Stack.Screen 
+        name="WorkerDashboard" 
+        component={WorkerDashboard} 
+      />
+    </Stack.Group>
+  );
+
+  const renderAuthScreens = () => (
+    <Stack.Group>
+      <Stack.Screen 
+        name="Login" 
+        component={LoginScreen} 
+      />
+    </Stack.Group>
+  );
+
   return (
     <Stack.Navigator
       screenOptions={{
@@ -33,27 +80,14 @@ export default function AppNavigator() {
         animation: 'slide_from_left',
       }}
     >
-      {!isAuthenticated ? (
-        <Stack.Screen 
-          name="Login" 
-          component={LoginScreen} 
-        />
-      ) : userCategory === 'driver' ? (
-        <Stack.Screen 
-          name="DriverDashboard" 
-          component={DriverDashboard} 
-        />
-      ) : userCategory === 'worker' ? (
-        <Stack.Screen 
-          name="WorkerDashboard" 
-          component={WorkerDashboard} 
-        />
-      ) : (
-        <Stack.Screen 
-          name="Login" 
-          component={LoginScreen} 
-        />
-      )}
+      {!isAuthenticated 
+        ? renderAuthScreens()
+        : userCategory === 'driver' 
+          ? renderDriverScreens()
+          : userCategory === 'worker'
+            ? renderWorkerScreens()
+            : renderAuthScreens()
+      }
     </Stack.Navigator>
   );
 }

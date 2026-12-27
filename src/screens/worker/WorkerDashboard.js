@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -6,6 +6,8 @@ import {
   StyleSheet,
   ScrollView,
   Alert,
+  RefreshControl,
+  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../../context/AuthContext';
@@ -23,8 +25,29 @@ const recentScans = [
 ];
 
 export default function WorkerDashboard() {
-  const { logout, getWorkerInfo, user } = useAuth();
+  const { logout, getWorkerInfo, user, refreshProfile, isRefreshing } = useAuth();
   const workerInfo = getWorkerInfo();
+  const [isInitialLoad, setIsInitialLoad] = React.useState(true);
+
+  const handleRefresh = useCallback(async (showError = true) => {
+    const result = await refreshProfile();
+    if (!result.success && result.message !== 'انتهت الجلسة' && showError) {
+      Alert.alert('خطأ', result.message);
+    }
+    return result;
+  }, [refreshProfile]);
+
+  useEffect(() => {
+    const loadInitialData = async () => {
+      await handleRefresh(false);
+      setIsInitialLoad(false);
+    };
+    loadInitialData();
+  }, []);
+
+  const onRefresh = useCallback(() => {
+    handleRefresh(true);
+  }, [handleRefresh]);
 
   const handleScanQR = () => {
     Alert.alert('مسح QR', 'سيتم فتح الكاميرا لمسح الكود');
@@ -58,6 +81,14 @@ export default function WorkerDashboard() {
       <ScrollView 
         style={styles.content}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={onRefresh}
+            colors={['#1E3A8A']}
+            tintColor="#1E3A8A"
+          />
+        }
       >
         {workerInfo?.name && (
           <View style={styles.welcomeCard}>
